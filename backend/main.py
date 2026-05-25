@@ -1,14 +1,19 @@
+import asyncio
 import io
+import time
 from datetime import datetime
 from typing import Optional
 
+import httpx
 import pandas as pd
-from fastapi import FastAPI, Query
+from azure.identity import DefaultAzureCredential
+from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from backend.config import FABRIC_DATA_AGENT_URL
 from backend.database import (
     build_and_execute_query,
     fetch_column_metadata,
@@ -120,6 +125,161 @@ def export_excel(req: QueryRequest):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename=export_{timestamp}.xlsx"},
     )
+
+
+# --- Chat with Fabric Data Agent (Assistants API) ---
+_chat_credential = DefaultAzureCredential()
+_chat_token = None
+_chat_token_expires = 0
+
+# Published URL is the base for the Assistants API
+_AGENT_BASE = FABRIC_DATA_AGENT_URL
+_API_VERSION = "2024-05-01-preview"
+
+
+def _get_chat_token() -> str:
+    global _chat_token, _chat_token_expires
+    if _chat_token is None or time.time() >= _chat_token_expires - 60:
+        token = _chat_credential.get_token("https://api.fabric.microsoft.com/.default")
+        _chat_token = token.token
+        _chat_token_expires = token.expires_on
+    return _chat_token
+
+
+def _agent_headers() -> dict:
+    return {
+        "Authorization": f"Bearer {_get_chat_token()}",
+        "Content-Type": "application/json",
+    }
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage]
+
+
+@app.post("/api/chat")
+async def chat_with_agent(req: ChatRequest):
+    """Proxy chat messages to the Fabric Data Agent using Assistants API."""
+    # Get just the last user message
+    user_messages = [m for m in req.messages if m.role == "user"]
+    if not user_messages:
+        raise HTTPException(status_code=400, detail="No user message provided")
+    question = user_messages[-1].content
+
+    params = {"api-version": _API_VERSION}
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        try:
+            headers = _agent_headers()
+
+            # 1. Create assistant
+            resp = await client.post(
+                f"{_AGENT_BASE}/assistants",
+                json={"model": "not used"},
+                headers=headers,
+                params=params,
+            )
+            resp.raise_for_status()
+            assistant_id = resp.json()["id"]
+
+            # 2. Create thread
+            resp = await client.post(
+                f"{_AGENT_BASE}/threads",
+                json={},
+                headers=headers,
+                params=params,
+            )
+            resp.raise_for_status()
+            thread_id = resp.json()["id"]
+
+            try:
+                # 3. Add user message to thread
+                resp = await client.post(
+                    f"{_AGENT_BASE}/threads/{thread_id}/messages",
+                    json={"role": "user", "content": question},
+                    headers=headers,
+                    params=params,
+                )
+                resp.raise_for_status()
+
+                # 4. Create run
+                resp = await client.post(
+                    f"{_AGENT_BASE}/threads/{thread_id}/runs",
+                    json={"assistant_id": assistant_id},
+                    headers=headers,
+                    params=params,
+                )
+                resp.raise_for_status()
+                run_id = resp.json()["id"]
+
+                # 5. Poll until run completes
+                terminal_states = {"completed", "failed", "cancelled", "requires_action"}
+                start_time = time.time()
+                timeout_seconds = 90
+                poll_interval = 2
+
+                while True:
+                    await asyncio.sleep(poll_interval)
+                    resp = await client.get(
+                        f"{_AGENT_BASE}/threads/{thread_id}/runs/{run_id}",
+                        headers=_agent_headers(),
+                        params=params,
+                    )
+                    resp.raise_for_status()
+                    run_data = resp.json()
+                    status = run_data.get("status", "")
+
+                    if status in terminal_states:
+                        break
+                    if time.time() - start_time > timeout_seconds:
+                        raise TimeoutError("El agente tardó demasiado en responder")
+
+                if status != "completed":
+                    raise Exception(f"Run terminó con estado: {status}")
+
+                # 6. Get messages from thread
+                resp = await client.get(
+                    f"{_AGENT_BASE}/threads/{thread_id}/messages",
+                    headers=_agent_headers(),
+                    params={**params, "order": "desc", "limit": "5"},
+                )
+                resp.raise_for_status()
+                messages_data = resp.json().get("data", [])
+
+                # Find the assistant's reply
+                reply = "No se obtuvo respuesta del agente."
+                for msg in messages_data:
+                    if msg.get("role") == "assistant":
+                        content_parts = msg.get("content", [])
+                        if content_parts and content_parts[0].get("type") == "text":
+                            reply = content_parts[0]["text"]["value"]
+                        break
+
+                return {"reply": reply}
+
+            finally:
+                # 7. Cleanup: delete thread
+                try:
+                    await client.delete(
+                        f"{_AGENT_BASE}/threads/{thread_id}",
+                        headers=_agent_headers(),
+                        params=params,
+                    )
+                except Exception:
+                    pass
+
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(status_code=e.response.status_code, detail=f"Data Agent error: {e.response.text}")
+        except TimeoutError as e:
+            raise HTTPException(status_code=504, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Error al contactar Data Agent: {str(e)}")
 
 
 # Serve frontend
