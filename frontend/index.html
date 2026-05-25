@@ -889,9 +889,10 @@
                 select.innerHTML = '<option disabled>No hay medidas disponibles</option>';
                 return;
             }
-            select.innerHTML = availableMeasures.map(m =>
-                `<option value="${m.measure_name}" title="${m.dax_expression}">${m.measure_name} (${m.table_name})</option>`
-            ).join('');
+            select.innerHTML = availableMeasures.map(m => {
+                const escaped = m.dax_expression.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+                return `<option value="${m.measure_name}" title="${escaped}">${m.measure_name} (${m.table_name})</option>`;
+            }).join('');
         }
 
         function getSelectedMeasures() {
