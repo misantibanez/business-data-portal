@@ -473,13 +473,21 @@
                     <div class="group-columns">
                         <label style="font-size: 13px; font-weight: 500;">Agrupar por:</label>
                         <select id="group-by-select" multiple style="width: 100%; min-height: 80px; margin-top: 4px; padding: 6px; border: 1px solid #d0d0d0; border-radius: 4px; font-size: 13px;"></select>
-                        <p class="hint" style="margin-top: 4px;">Ctrl+click para seleccionar múltiples</p>
+                        <p class="hint" style="margin-top: 4px;">Ctrl+click para seleccionar o deseleccionar múltiples</p>
                     </div>
                     <div class="group-aggregations">
                         <label style="font-size: 13px; font-weight: 500;">Agregaciones:</label>
                         <div id="agg-container" style="margin-top: 4px;"></div>
                         <button class="btn btn-outline btn-sm" onclick="addAggregation()" style="margin-top: 8px;">+ Agregar agregación</button>
                     </div>
+                </div>
+
+                <!-- Measures -->
+                <h3 style="margin-top: 16px;">Medidas Calculadas</h3>
+                <p class="hint">Selecciona medidas del modelo semántico para incluir como columnas calculadas</p>
+                <div id="measures-container" style="margin-top: 8px;">
+                    <select id="measures-select" multiple style="width: 100%; min-height: 80px; padding: 6px; border: 1px solid #d0d0d0; border-radius: 4px; font-size: 13px;"></select>
+                    <p class="hint" style="margin-top: 4px;">Ctrl+click para seleccionar o deseleccionar múltiples</p>
                 </div>
 
                 <div class="actions" style="margin-top: 16px;">
@@ -517,6 +525,7 @@
         let expandedCategories = new Set();
         let datasets = [];
         let currentDataset = null;
+        let availableMeasures = [];
 
         // --- Init ---
         async function init() {
@@ -526,6 +535,12 @@
                 if (dsRes.ok) {
                     datasets = await dsRes.json();
                     populateDatasetSelector();
+                }
+                // Load available measures
+                const mRes = await fetch('/api/measures');
+                if (mRes.ok) {
+                    availableMeasures = await mRes.json();
+                    populateMeasuresSelect();
                 }
                 // Load columns for the first (or default) dataset
                 await loadColumnsForDataset(currentDataset);
@@ -867,6 +882,23 @@
             select.innerHTML = allColumns.map(c => `<option value="${c}">${c}</option>`).join('');
         }
 
+        // --- Measures ---
+        function populateMeasuresSelect() {
+            const select = document.getElementById('measures-select');
+            if (availableMeasures.length === 0) {
+                select.innerHTML = '<option disabled>No hay medidas disponibles</option>';
+                return;
+            }
+            select.innerHTML = availableMeasures.map(m =>
+                `<option value="${m.measure_name}" title="${m.dax_expression}">${m.measure_name} (${m.table_name})</option>`
+            ).join('');
+        }
+
+        function getSelectedMeasures() {
+            const select = document.getElementById('measures-select');
+            return Array.from(select.selectedOptions).map(o => o.value);
+        }
+
         function addAggregation() {
             const numCols = numericColumns.length > 0 ? numericColumns : allColumns;
             const colOptions = numCols.map(c => `<option value="${c}">${c}</option>`).join('');
@@ -905,6 +937,7 @@
             document.getElementById('filters-container').innerHTML = '';
             document.getElementById('agg-container').innerHTML = '';
             document.getElementById('group-by-select').selectedIndex = -1;
+            document.getElementById('measures-select').selectedIndex = -1;
             filterCount = 0;
             selectedColumns = new Set(allColumns);
             renderDropdowns();
@@ -914,6 +947,7 @@
         // --- Query Execution ---
         function buildQueryPayload(advanced = false) {
             const cols = Array.from(selectedColumns);
+            const measures = advanced ? getSelectedMeasures() : [];
             if (advanced) {
                 return {
                     selected_columns: cols,
@@ -921,9 +955,10 @@
                     group_by: getGroupBy(),
                     aggregations: getAggregations(),
                     dataset: currentDataset,
+                    measures: measures,
                 };
             }
-            return { selected_columns: cols, filters: [], group_by: [], aggregations: [], dataset: currentDataset };
+            return { selected_columns: cols, filters: [], group_by: [], aggregations: [], measures: [], dataset: currentDataset };
         }
 
         async function executeQuery() {
@@ -933,15 +968,15 @@
 
         async function executeAdvancedQuery() {
             const payload = buildQueryPayload(true);
-            if (payload.group_by.length > 0 && payload.aggregations.length === 0) {
-                alert('Cuando agrupas, necesitas al menos una función de agregación.');
+            if (payload.group_by.length > 0 && payload.aggregations.length === 0 && payload.measures.length === 0) {
+                alert('Cuando agrupas, necesitas al menos una función de agregación o medida.');
                 return;
             }
             if (payload.group_by.length === 0 && payload.aggregations.length > 0) {
                 alert('Selecciona al menos una columna para agrupar.');
                 return;
             }
-            if (payload.group_by.length === 0 && selectedColumns.size === 0) return;
+            if (payload.group_by.length === 0 && selectedColumns.size === 0 && payload.measures.length === 0) return;
             await runQuery(payload);
         }
 
@@ -1262,7 +1297,7 @@
                 </div>
                 <span class="chat-header-title">Data Agent</span>
             </div>
-            <button class="chat-header-close" onclick="closeChat()">×</button>
+            <button class="chat-header-close" onclick="closeChat()">−</button>
         </div>
         <div class="chat-messages" id="chat-messages">
             <div class="chat-msg assistant">¡Hola! Soy tu asistente de datos. Pregúntame lo que necesites sobre ventas, productos o clientes.</div>

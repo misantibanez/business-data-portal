@@ -44,8 +44,10 @@ def _get_connection() -> pyodbc.Connection:
 _cached_columns: dict[str, list[str]] = {}
 _cached_metadata: dict[str, list[dict]] = {}
 _cached_datasets: list[dict] | None = None
+_cached_measures: list[dict] | None = None
 
 METADATA_TABLE = "metadata.export_dataset_columns_control"
+MEASURES_TABLE = "metadata.semantic_measures"
 
 
 def fetch_datasets() -> list[dict]:
@@ -74,6 +76,46 @@ def fetch_datasets() -> list[dict]:
             })
         _cached_datasets = datasets
         return datasets
+    finally:
+        conn.close()
+
+
+def fetch_measures() -> list[dict]:
+    """Return measures that have a SQL equivalent expression."""
+    global _cached_measures
+    if _cached_measures is not None:
+        return _cached_measures
+
+    conn = _get_connection()
+    try:
+        cursor = conn.cursor()
+        # Discover actual columns
+        cursor.execute(f"SELECT TOP 1 * FROM {MEASURES_TABLE}")
+        col_names = [desc[0] for desc in cursor.description]
+        # Find the sql expression column (may vary in name)
+        sql_col = None
+        for c in col_names:
+            if 'sql' in c.lower():
+                sql_col = c
+                break
+        if not sql_col:
+            _cached_measures = []
+            return []
+        cursor.execute(
+            f"SELECT table_name, measure_name, dax_expression, [{sql_col}] "
+            f"FROM {MEASURES_TABLE} "
+            f"WHERE [{sql_col}] IS NOT NULL AND [{sql_col}] != 'NULL'"
+        )
+        measures = []
+        for row in cursor.fetchall():
+            measures.append({
+                "table_name": row[0],
+                "measure_name": row[1],
+                "dax_expression": row[2],
+                "sql_expression": row[3],
+            })
+        _cached_measures = measures
+        return measures
     finally:
         conn.close()
 
@@ -116,22 +158,14 @@ def fetch_column_metadata(dataset: str | None = None) -> list[dict]:
         cursor.execute(f"SELECT TOP 0 * FROM {table}")
         flat_columns = {desc[0] for desc in cursor.description}
 
-        # Get metadata from control table filtered by dataset
-        if dataset:
-            cursor.execute(
-                f"SELECT export_dataset, semantic_column, display_name, data_type, is_exportable "
-                f"FROM {METADATA_TABLE} "
-                f"WHERE is_exportable = 1 AND export_dataset = ? "
-                f"ORDER BY export_dataset, display_name",
-                [dataset],
-            )
-        else:
-            cursor.execute(
-                f"SELECT export_dataset, semantic_column, display_name, data_type, is_exportable "
-                f"FROM {METADATA_TABLE} "
-                f"WHERE is_exportable = 1 "
-                f"ORDER BY export_dataset, display_name"
-            )
+        # Get all metadata from control table — cross-reference with actual columns
+        # handles both flat tables (multi-source) and single-source tables
+        cursor.execute(
+            f"SELECT export_dataset, semantic_column, display_name, data_type, is_exportable "
+            f"FROM {METADATA_TABLE} "
+            f"WHERE is_exportable = 1 "
+            f"ORDER BY export_dataset, display_name"
+        )
 
         metadata = []
         matched_columns = set()
@@ -188,6 +222,7 @@ def build_and_execute_query(
     aggregations: list[dict],
     dataset: str | None = None,
     limit: int | None = None,
+    measures: list[str] | None = None,
 ) -> tuple[list[str], list[list]]:
     """Build and execute a dynamic query with filters and grouping."""
     table = _resolve_table(dataset)
@@ -209,15 +244,32 @@ def build_and_execute_query(
         if a["function"] not in ("SUM", "COUNT", "AVG", "MIN", "MAX"):
             raise ValueError(f"Invalid aggregation function: {a['function']}")
 
+    # Resolve measure expressions if requested
+    measure_expressions = []
+    if measures:
+        available = fetch_measures()
+        measures_map = {m["measure_name"]: m["sql_expression"] for m in available}
+        for m_name in measures:
+            if m_name not in measures_map:
+                raise ValueError(f"Invalid measure: {m_name}")
+            measure_expressions.append((m_name, measures_map[m_name]))
+
     # Build SELECT clause
+    # If measures are requested without explicit GROUP BY, auto-group by selected columns
+    if not group_by and measure_expressions:
+        group_by = list(selected_columns)
+
     if group_by:
         select_parts = [f"[{col}]" for col in group_by]
         for agg in aggregations:
             alias = f"{agg['function']}_{agg['column']}"
             select_parts.append(f"{agg['function']}([{agg['column']}]) AS [{alias}]")
+        for m_name, m_expr in measure_expressions:
+            select_parts.append(f"({m_expr}) AS [{m_name}]")
         select_clause = ", ".join(select_parts)
     else:
-        select_clause = ", ".join(f"[{col}]" for col in selected_columns)
+        select_parts = [f"[{col}]" for col in selected_columns]
+        select_clause = ", ".join(select_parts)
 
     query = f"SELECT {select_clause} FROM {table}"
 

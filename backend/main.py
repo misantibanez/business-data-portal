@@ -19,6 +19,7 @@ from backend.database import (
     fetch_column_metadata,
     fetch_datasets,
     fetch_distinct_values,
+    fetch_measures,
     fetch_sales_data,
 )
 
@@ -44,12 +45,19 @@ class QueryRequest(BaseModel):
     group_by: list[str] = []
     aggregations: list[dict] = []
     dataset: str | None = None
+    measures: list[str] = []
 
 
 @app.get("/api/datasets")
 def get_datasets():
     """Return available datasets grouped by report and semantic model."""
     return fetch_datasets()
+
+
+@app.get("/api/measures")
+def get_measures():
+    """Return semantic measures with SQL equivalents."""
+    return fetch_measures()
 
 
 @app.get("/api/columns")
@@ -82,6 +90,7 @@ def run_query(req: QueryRequest):
         aggregations=req.aggregations,
         dataset=req.dataset,
         limit=100,
+        measures=req.measures or None,
     )
     # Serialize values that aren't JSON-friendly
     serialized_rows = []
@@ -99,6 +108,7 @@ def export_csv(req: QueryRequest):
         group_by=req.group_by,
         aggregations=req.aggregations,
         dataset=req.dataset,
+        measures=req.measures or None,
     )
     df = pd.DataFrame(rows, columns=columns)
 
@@ -123,6 +133,7 @@ def export_excel(req: QueryRequest):
         group_by=req.group_by,
         aggregations=req.aggregations,
         dataset=req.dataset,
+        measures=req.measures or None,
     )
     df = pd.DataFrame(rows, columns=columns)
 
