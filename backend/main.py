@@ -17,6 +17,7 @@ from backend.config import FABRIC_DATA_AGENT_URL
 from backend.database import (
     build_and_execute_query,
     fetch_column_metadata,
+    fetch_datasets,
     fetch_distinct_values,
     fetch_sales_data,
 )
@@ -42,25 +43,32 @@ class QueryRequest(BaseModel):
     filters: list[FilterItem] = []
     group_by: list[str] = []
     aggregations: list[dict] = []
+    dataset: str | None = None
+
+
+@app.get("/api/datasets")
+def get_datasets():
+    """Return available datasets grouped by report and semantic model."""
+    return fetch_datasets()
 
 
 @app.get("/api/columns")
-def get_columns():
+def get_columns(dataset: str | None = None):
     """Return column metadata (name + type info)."""
-    return fetch_column_metadata()
+    return fetch_column_metadata(dataset)
 
 
 @app.get("/api/distinct/{column}")
-def get_distinct(column: str):
+def get_distinct(column: str, dataset: str | None = None):
     """Return distinct values for a column."""
-    values = fetch_distinct_values(column)
+    values = fetch_distinct_values(column, dataset)
     return {"column": column, "values": [str(v) if v is not None else None for v in values]}
 
 
 @app.get("/api/data")
-def get_data():
-    """Return all data from export.fact_sales_flat."""
-    columns, rows = fetch_sales_data()
+def get_data(dataset: str | None = None):
+    """Return all data from the selected dataset."""
+    columns, rows = fetch_sales_data(dataset)
     return {"columns": columns, "rows": rows}
 
 
@@ -72,6 +80,7 @@ def run_query(req: QueryRequest):
         filters=[f.model_dump() for f in req.filters],
         group_by=req.group_by,
         aggregations=req.aggregations,
+        dataset=req.dataset,
         limit=100,
     )
     # Serialize values that aren't JSON-friendly
@@ -89,6 +98,7 @@ def export_csv(req: QueryRequest):
         filters=[f.model_dump() for f in req.filters],
         group_by=req.group_by,
         aggregations=req.aggregations,
+        dataset=req.dataset,
     )
     df = pd.DataFrame(rows, columns=columns)
 
@@ -112,6 +122,7 @@ def export_excel(req: QueryRequest):
         filters=[f.model_dump() for f in req.filters],
         group_by=req.group_by,
         aggregations=req.aggregations,
+        dataset=req.dataset,
     )
     df = pd.DataFrame(rows, columns=columns)
 

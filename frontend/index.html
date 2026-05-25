@@ -337,6 +337,47 @@
         .tab-content { display: none; }
         .tab-content.active { display: block; }
         .hint { font-size: 12px; color: #888; margin-bottom: 8px; }
+
+        /* Dataset Selector */
+        .dataset-selector {
+            display: flex;
+            gap: 20px;
+            align-items: flex-end;
+            flex-wrap: wrap;
+        }
+        .dataset-field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .dataset-field label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #555;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+        }
+        .dataset-select {
+            min-width: 240px;
+            padding: 10px 14px;
+            border: 1px solid #d0d0d0;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+            background: white;
+            transition: border-color 0.2s;
+        }
+        .dataset-select:hover { border-color: #0078d4; }
+        .dataset-select:focus { border-color: #0078d4; outline: none; box-shadow: 0 0 0 2px rgba(0,120,212,0.15); }
+        .dataset-badge {
+            align-self: center;
+            font-size: 12px;
+            color: #0078d4;
+            background: #e8f4fd;
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-weight: 500;
+        }
     </style>
 </head>
 <body>
@@ -346,6 +387,25 @@
     </div>
 
     <div class="container">
+        <!-- Dataset Selection -->
+        <div class="panel">
+            <h2>📁 Seleccionar Dataset</h2>
+            <div class="dataset-selector">
+                <div class="dataset-field">
+                    <label>Reporte / Modelo Semántico</label>
+                    <select class="dataset-select" id="report-select" onchange="onReportChange()">
+                        <option value="">Cargando...</option>
+                    </select>
+                </div>
+                <div class="dataset-field" id="dataset-field" style="display:none;">
+                    <label>Tabla</label>
+                    <select class="dataset-select" id="dataset-select" onchange="onDatasetChange()">
+                    </select>
+                </div>
+                <span class="dataset-badge" id="dataset-badge" style="display:none;"></span>
+            </div>
+        </div>
+
         <!-- Tabs -->
         <div class="panel">
             <div class="tab-bar">
@@ -455,35 +515,121 @@
         let lastQueryResult = null;
         let openDropdown = null;
         let expandedCategories = new Set();
+        let datasets = [];
+        let currentDataset = null;
 
         // --- Init ---
         async function init() {
             try {
-                const res = await fetch('/api/columns');
-                if (!res.ok) throw new Error(`Error ${res.status}`);
-                columnMeta = await res.json();
-                allColumns = columnMeta.map(c => c.name);
-                numericColumns = columnMeta.filter(c => c.numeric).map(c => c.name);
-                selectedColumns = new Set(allColumns);
-
-                categories = {};
-                columnMeta.forEach(c => {
-                    if (!categories[c.category]) categories[c.category] = [];
-                    categories[c.category].push(c);
-                });
-
-                // Expand all categories by default
-                Object.keys(categories).forEach(cat => expandedCategories.add(cat));
-
-                renderDropdowns();
-                populateGroupBySelect();
-                updateCounts();
+                // Load available datasets first
+                const dsRes = await fetch('/api/datasets');
+                if (dsRes.ok) {
+                    datasets = await dsRes.json();
+                    populateDatasetSelector();
+                }
+                // Load columns for the first (or default) dataset
+                await loadColumnsForDataset(currentDataset);
                 document.getElementById('row-count').textContent = 'Listo';
             } catch (err) {
                 document.getElementById('row-count').textContent = 'Error';
                 document.getElementById('table-container').innerHTML =
                     `<div class="error">❌ Error al cargar metadatos: ${err.message}</div>`;
             }
+        }
+
+        function populateDatasetSelector() {
+            const reportSelect = document.getElementById('report-select');
+            if (datasets.length === 0) {
+                reportSelect.innerHTML = '<option value="">No hay datasets disponibles</option>';
+                return;
+            }
+
+            // Group by report (report = model, always 1:1)
+            const reports = [...new Set(datasets.map(ds => ds.report))];
+            reportSelect.innerHTML = '<option value="">-- Selecciona un reporte --</option>' +
+                reports.map(r => `<option value="${r}">${r}</option>`).join('');
+
+            // Auto-select first
+            if (reports.length >= 1) {
+                reportSelect.value = reports[0];
+                onReportChange();
+            }
+        }
+
+        function onReportChange() {
+            const report = document.getElementById('report-select').value;
+            const datasetField = document.getElementById('dataset-field');
+            const datasetSelect = document.getElementById('dataset-select');
+            const badge = document.getElementById('dataset-badge');
+
+            if (!report) {
+                datasetField.style.display = 'none';
+                badge.style.display = 'none';
+                currentDataset = null;
+                return;
+            }
+
+            // Get datasets for this report/model
+            const matching = datasets.filter(ds => ds.report === report);
+
+            if (matching.length === 1) {
+                // Single dataset — auto-select with badge
+                datasetField.style.display = 'none';
+                badge.style.display = 'inline-block';
+                badge.textContent = `📊 ${matching[0].description || matching[0].id}`;
+                currentDataset = matching[0].id;
+            } else {
+                // Multiple datasets — show table selector
+                datasetField.style.display = 'flex';
+                badge.style.display = 'none';
+                datasetSelect.innerHTML = matching.map(ds =>
+                    `<option value="${ds.id}">${ds.description || ds.id}</option>`
+                ).join('');
+                currentDataset = matching[0].id;
+                datasetSelect.value = currentDataset;
+            }
+
+            loadColumnsForDataset(currentDataset);
+            lastQueryResult = null;
+            document.getElementById('table-container').innerHTML =
+                '<div class="loading"><p>Ejecuta una consulta para ver los resultados</p></div>';
+            document.getElementById('result-info').textContent = '';
+            updateCounts();
+        }
+
+        function onModelChange() {}
+        function updateDatasetInfo() {}
+
+        async function onDatasetChange() {
+            const select = document.getElementById('dataset-select');
+            currentDataset = select.value || null;
+            await loadColumnsForDataset(currentDataset);
+            lastQueryResult = null;
+            document.getElementById('table-container').innerHTML =
+                '<div class="loading"><p>Ejecuta una consulta para ver los resultados</p></div>';
+            document.getElementById('result-info').textContent = '';
+            updateCounts();
+        }
+
+        async function loadColumnsForDataset(dataset) {
+            const url = dataset ? `/api/columns?dataset=${encodeURIComponent(dataset)}` : '/api/columns';
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(`Error ${res.status}`);
+            columnMeta = await res.json();
+            allColumns = columnMeta.map(c => c.name);
+            numericColumns = columnMeta.filter(c => c.numeric).map(c => c.name);
+            selectedColumns = new Set(allColumns);
+
+            categories = {};
+            columnMeta.forEach(c => {
+                if (!categories[c.category]) categories[c.category] = [];
+                categories[c.category].push(c);
+            });
+
+            expandedCategories = new Set(Object.keys(categories));
+            renderDropdowns();
+            populateGroupBySelect();
+            updateCounts();
         }
 
         // --- Close dropdown on outside click ---
@@ -681,7 +827,8 @@
             const col = document.getElementById(`filter-col-${id}`).value;
             if (!col) return;
             try {
-                const res = await fetch(`/api/distinct/${encodeURIComponent(col)}`);
+                const dsParam = currentDataset ? `&dataset=${encodeURIComponent(currentDataset)}` : '';
+                const res = await fetch(`/api/distinct/${encodeURIComponent(col)}?${dsParam}`);
                 const data = await res.json();
                 const datalist = document.getElementById(`filter-list-${id}`);
                 datalist.innerHTML = data.values
@@ -773,9 +920,10 @@
                     filters: getFilters(),
                     group_by: getGroupBy(),
                     aggregations: getAggregations(),
+                    dataset: currentDataset,
                 };
             }
-            return { selected_columns: cols, filters: [], group_by: [], aggregations: [] };
+            return { selected_columns: cols, filters: [], group_by: [], aggregations: [], dataset: currentDataset };
         }
 
         async function executeQuery() {
