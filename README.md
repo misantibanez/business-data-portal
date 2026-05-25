@@ -5,7 +5,7 @@ Portal web para exportar datos desde un Lakehouse de Fabric (tabla `export.fact_
 ## Requisitos
 
 - Python 3.11+
-- [ODBC Driver 18 for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server)
+- [ODBC Driver 17 for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server)
 - Acceso al Lakehouse de Fabric con permisos de lectura
 
 ## Configuración
@@ -19,11 +19,11 @@ cp .env.example .env
 2. Edita `.env` con los datos de tu Lakehouse:
 
 ```
-FABRIC_SQL_ENDPOINT=tu-workspace.datawarehouse.fabric.microsoft.com
+FABRIC_SQL_ENDPOINT=<tu-sql-analytics-endpoint>.datawarehouse.fabric.microsoft.com
 FABRIC_DATABASE=nombre-del-lakehouse
 ```
 
-> El SQL endpoint lo encuentras en Fabric → Lakehouse → SQL analytics endpoint → Copy connection string.
+> El SQL endpoint lo encuentras en Fabric → Lakehouse → Settings → SQL analytics endpoint. El valor es un GUID largo (ej: `xxxxxxxx-xxxx.datawarehouse.fabric.microsoft.com`), no el nombre del workspace.
 
 ## Instalación
 
